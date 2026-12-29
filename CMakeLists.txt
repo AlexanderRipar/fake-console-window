@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 project(con-window)
 
-add_executable(con-window main.cpp console.hpp console.cpp)
+add_executable(con-window sample.cpp console.hpp console.cpp)
 
 target_compile_features(con-window PRIVATE cxx_std_17)
 
