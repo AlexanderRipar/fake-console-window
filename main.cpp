@@ -114,7 +114,7 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		info.height = console_height;
 
 		if (wparam != SIZE_MINIMIZED)
-			SendMessageW(attach->console_hwnd, WM_CONSOLE_SET_BUFFER_SIZE, CONSOLE_BUFFER_SIZE_BY_EXTENTS, reinterpret_cast<LPARAM>(&info));
+			SendMessageW(attach->console_hwnd, WM_CONSOLE_SET_BUFFER_SIZE, CONSOLE_BUFFER_SIZE_BY_DIPS, reinterpret_cast<LPARAM>(&info));
 
 		return 0;
 	}
@@ -195,7 +195,7 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 
 		if (wparam == VK_BACK)
 		{
-			char_info.codepoint.units[0] = L'\0';
+			char_info.codepoint = '\0';
 
 			if (attach->cursor_col != 0)
 				attach->cursor_col -= 1;
@@ -204,14 +204,14 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		}
 		else if (wparam == VK_RETURN)
 		{
-			char_info.codepoint.units[0] = L'\0';
+			char_info.codepoint = '\0';
 
 			attach->cursor_col = 0;
 			attach->cursor_row += 1;
 		}
 		else
 		{
-			char_info.codepoint.units[0] = static_cast<wchar_t>(wparam);
+			char_info.codepoint = static_cast<char32_t>(wparam);
 
 			attach->cursor_col += 1;
 		}

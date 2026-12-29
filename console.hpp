@@ -3,11 +3,6 @@
 
 #include <cstdint>
 
-struct alignas(4) ConsoleCodepoint
-{
-	wchar_t units[2];
-};
-
 struct alignas(4) ConsoleColour
 {
 	union
@@ -32,12 +27,14 @@ struct ConsoleSetTextInfo
 	uint32_t col;
 	uint32_t row;
 
+	bool redraw{ true };
+
 	bool update_codepoint{ true };
 
 	bool update_bg_colour{ true };
 	bool update_fg_colour{ true };
 
-	ConsoleCodepoint codepoint;
+	char32_t codepoint;
 
 	ConsoleColour bg_colour{   0,   0,   0 };
 	ConsoleColour fg_colour{ 255, 255, 255 };
@@ -61,12 +58,53 @@ struct ConsoleGetMetricsInfo
 	uint32_t glyph_height;
 };
 
+// Updates a single cell of the console window's character buffer.
+//
+//   wparam: Unused
+//   lparam: Pointer to a readable ConsoleSetTextInfo.
+//           The cell indicated by col and row is updated. If the cell is
+//           outside the extents of the window's character buffer, no update
+//           occurs.
+//           The cell's character value is set to the given codepoint if
+//           update_codepoint is true. Otherwise the cell's character value is
+//           preserved.
+//           The cell's background and foreground colours are updated if
+//           update_bg_colour and update_fg_colour are set respectively.
+//           Otherwise they are preserved.
+//           If redraw is true, the console window is updated to display the
+//           cell's new contents. Otherwise, the new contents are not reflected
+//           until the window is redrawn by other means.
+//           This allows batching multiple text updates into a single redraw.
+//   return: 0 on success, 1 if col or row are outside the extents of the
+//           window's character buffer.
 static constexpr uint32_t WM_CONSOLE_SET_TEXT = 0x400 + 42;
+
+// Updates the size of the console window's character buffer.
+// Existing cells that fit into the new buffer's dimensions are preserved.
+// If the updated buffer size exceeds 1024 cells in either dimension, it is
+// clipped to 1024 cells.
+//
+//   wparam: If this is CONSOLE_BUFFER_SIZE_BY_CELLS, cols and rows indicate
+//           the new size of the buffer.
+//           If this is CONSOLE_BUFFER_SIZE_BY_DIP, then the size is set to the
+//           width and height divided by the console window's glyph width and
+//           height, rounded down.
+//   lparam: Pointer to a readable and writable ConsoleSetBufferSizeInfo that
+//           is read depending on wparam and then set to the console's updated
+//           buffer size (both the new cell- and DIP-size).
+//   return: 0 on success, 1 if wparam is invalid.
 static constexpr uint32_t WM_CONSOLE_SET_BUFFER_SIZE = 0x400 + 43;
+
+// Retrieves the console window's character buffer size as well as the size of
+// a single character cell.
+//
+//   wparam: Unused
+//   lparam: `ConsoleGetMetricsInfo*` that receives the metrics.
+//   return: 0
 static constexpr uint32_t WM_CONSOLE_GET_METRICS = 0x400 + 44;
 
 static constexpr uint32_t CONSOLE_BUFFER_SIZE_BY_CELLS = 1;
-static constexpr uint32_t CONSOLE_BUFFER_SIZE_BY_EXTENTS = 2;
+static constexpr uint32_t CONSOLE_BUFFER_SIZE_BY_DIPS = 2;
 
 static constexpr wchar_t* CONSOLE_WINDOW_CLASS = L"console-window-class";
 
