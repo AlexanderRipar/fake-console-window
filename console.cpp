@@ -151,6 +151,9 @@ static void update_hwnd_render_target(ConsoleWindow* attach, HWND hwnd, RECT cli
 
 static bool update_font(ConsoleWindow* attach, const wchar_t* name, uint32_t size) noexcept
 {
+	if (size == 0)
+		size = 1;
+
 	IDWriteFontFace* font_face;
 
 	// Initialize this outside of `attach` to keep a consistent state if we end
@@ -384,6 +387,18 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
 		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<ULONG_PTR>(attach));
 
+		CREATESTRUCTW* const params = reinterpret_cast<CREATESTRUCTW*>(lparam);
+
+		if (params->lpCreateParams != nullptr)
+		{
+			ConsoleCreateInfo* const create_info = static_cast<ConsoleCreateInfo*>(params->lpCreateParams);
+
+			if (create_info->font.size != 0)
+			(void) update_font(attach, create_info->font.name, create_info->font.size);
+
+			if (create_info->buffer.cols != 0 && create_info->buffer.rows != 0)
+				update_buffer(attach, create_info->buffer.cols, create_info->buffer.rows);
+		}
 		break;
 	}
 

@@ -58,6 +58,10 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 	{
 	case WM_CREATE:
 	{
+		ConsoleCreateInfo create_info{};
+		create_info.font.name = FONT_NAMES[0];
+		create_info.font.size = 30;
+
 		const HWND console_hwnd = CreateWindowExW(
 			0,
 			CONSOLE_WINDOW_CLASS,
@@ -67,17 +71,11 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			hwnd,
 			nullptr,
 			GetModuleHandleW(nullptr),
-			nullptr
+			&create_info
 		);
 
 		if (console_hwnd == nullptr)
 			error(L"CreateWindowExW (console window) failed (0x%X)", GetLastError());
-
-		ConsoleSetFontInfo font_info{};
-		font_info.name = FONT_NAMES[0];
-		font_info.size = 30;
-
-		SendMessageW(console_hwnd, WM_CONSOLE_SET_FONT, 0, reinterpret_cast<LPARAM>(&font_info));
 
 		const HBRUSH background_brush = CreateSolidBrush(RGB(70, 70, 70));
 
@@ -121,7 +119,7 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		if (!MoveWindow(attach->console_hwnd, console_x, console_y, console_width, console_height, false))
 			error(L"MoveWindow failed");
 
-		if (!InvalidateRect(hwnd, nullptr, false))
+		if (!InvalidateRect(hwnd, nullptr, true))
 			error(L"InvalidateRect failed");
 
 		ConsoleSetBufferSizeInfo info{};
@@ -132,27 +130,6 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			SendMessageW(attach->console_hwnd, WM_CONSOLE_SET_BUFFER_SIZE, CONSOLE_BUFFER_SIZE_BY_DIPS, reinterpret_cast<LPARAM>(&info));
 
 		return 0;
-	}
-
-	case WM_PAINT:
-	{
-		PAINTSTRUCT paint_struct;
-
-		const HDC hdc = BeginPaint(hwnd, &paint_struct);
-
-		if (hdc == nullptr)
-			error(L"BeginPaint failed");
-
-		RECT client_rect;
-
-		if (!GetClientRect(hwnd, &client_rect))
-			error(L"GetClientRect failed");
-
-		if (FillRect(hdc, &client_rect, attach->background_brush) == 0)
-			error(L"FillRect failed");
-
-		if (!EndPaint(hwnd, &paint_struct))
-			error(L"EndPaint failed");
 	}
 
 	case WM_KEYDOWN:
@@ -275,7 +252,7 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 
 		return 0;
 	}
-}
+	}
 
 	return DefWindowProcW(hwnd, msg, wparam, lparam);
 }

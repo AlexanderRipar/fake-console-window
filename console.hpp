@@ -63,6 +63,18 @@ struct ConsoleSetFontInfo
 	uint32_t size;
 };
 
+struct ConsoleCreateInfo
+{
+	struct
+	{
+		uint32_t cols;
+
+		uint32_t rows;
+	} buffer;
+
+	ConsoleSetFontInfo font;
+};
+
 // Updates a single cell of the console window's character buffer.
 //
 //   wparam: Unused
