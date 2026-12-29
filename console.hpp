@@ -13,7 +13,7 @@ struct alignas(4) ConsoleColour
 			uint8_t g;
 			uint8_t b;
 
-			uint8_t unused_ = 0;
+			uint8_t unused_;
 		};
 
 		uint32_t rgb;
@@ -56,6 +56,13 @@ struct ConsoleGetMetricsInfo
 	uint32_t glyph_height;
 };
 
+struct ConsoleSetFontInfo
+{
+	const wchar_t* name;
+
+	uint32_t size;
+};
+
 // Updates a single cell of the console window's character buffer.
 //
 //   wparam: Unused
@@ -69,10 +76,11 @@ struct ConsoleGetMetricsInfo
 //           The cell's background and foreground colours are updated if
 //           `update_bg_colour` and `update_fg_colour` are respectively `true`.
 //           Otherwise they are preserved.
-//           If `redraw` is `true`, the console window is updated to display
-//           the cell's new contents. Otherwise, the new contents are not
-//           reflected until the window is redrawn by other means.
-//           This allows batching multiple text updates into a single redraw.
+//           If `redraw` is `true`, the console window is invalidated so that
+//           the cell's new contents will be displayed. Otherwise, the new
+//           contents are not reflected until the window is invalidated and
+//           redrawn by other means. This allows batching multiple text updates
+//           into a single redraw.
 //   return: 0 on success, 1 if `col` or `row` are outside the extents of the
 //           window's character buffer.
 static constexpr uint32_t WM_CONSOLE_SET_TEXT = 0x400 + 42;
@@ -101,6 +109,17 @@ static constexpr uint32_t WM_CONSOLE_SET_BUFFER_SIZE = 0x400 + 43;
 //           console's metrics.
 //   return: 0
 static constexpr uint32_t WM_CONSOLE_GET_METRICS = 0x400 + 44;
+
+// Updates the console window's font face.
+// The font should be a monospace font. Otherwise, glyphs will not be rendered
+// properly.
+//
+//   wparam: Unused
+//   lparam: Pointer to a readable ConsoleSetFontInfo. If `name` is
+//           null, the font itself is left unchanged, and only the font size is
+//           updated.
+//   return: 0 on success, 1 if the requested font could not be loaded.
+static constexpr uint32_t WM_CONSOLE_SET_FONT = 0x400 + 45;
 
 // See `WM_CONSOLE_SET_BUFFER_SIZE`.
 static constexpr uint32_t CONSOLE_BUFFER_SIZE_BY_CELLS = 1,

@@ -29,6 +29,8 @@ struct ConsoleWindow
 	ID2D1SolidColorBrush* bg_brush;
 	ID2D1SolidColorBrush* fg_brush;
 
+	uint32_t font_size;
+
 	uint32_t glyph_width;
 	uint32_t glyph_height;
 
@@ -40,10 +42,11 @@ struct ConsoleWindow
 	uint16_t* glyph_indices;
 
 	ConsoleColour* bg_colours;
-
 	ConsoleColour* fg_colours;
 
-	uint16_t ascii_glyph_indices[PRELOADED_GLYPH_INDEX_COUNT];
+	char32_t* codepoints;
+
+	uint16_t preloaded_glyph_indices[PRELOADED_GLYPH_INDEX_COUNT];
 };
 
 __declspec(noreturn) static void error(const wchar_t* format, ...) noexcept
@@ -67,7 +70,37 @@ __declspec(noreturn) static void error(const wchar_t* format, ...) noexcept
 }
 
 
-static void init_hwnd_render_target(ConsoleWindow* attach, HWND hwnd, RECT client_rect) noexcept
+static uint16_t glyph_index_from_codepoint(ConsoleWindow* attach, char32_t codepoint) noexcept
+{
+	if (attach->font_face == nullptr)
+		return 0;
+
+	if (codepoint == '\t' || codepoint == '\0')
+		codepoint = ' ';
+
+	if (codepoint < PRELOADED_GLYPH_INDEX_COUNT)
+	{
+		return attach->preloaded_glyph_indices[codepoint];
+	}
+	else
+	{
+		const uint32_t codepoint_uint = codepoint;
+
+		uint16_t glyph_index;
+		const HRESULT hr = attach->font_face->GetGlyphIndices(&codepoint_uint, 1, &glyph_index);
+
+		// If there is no glyph for the codepoint use the undefined replacement
+		// glyph at index 0.
+		if (hr != S_OK)
+			return 0;
+
+		return glyph_index;
+	}
+}
+
+
+
+static void update_hwnd_render_target(ConsoleWindow* attach, HWND hwnd, RECT client_rect) noexcept
 {
 	if (attach->render_target != nullptr)
 		attach->render_target->Release();
@@ -116,10 +149,202 @@ static void init_hwnd_render_target(ConsoleWindow* attach, HWND hwnd, RECT clien
 	attach->bg_brush = bg_brush;
 }
 
+static bool update_font(ConsoleWindow* attach, const wchar_t* name, uint32_t size) noexcept
+{
+	IDWriteFontFace* font_face;
+
+	// Initialize this outside of `attach` to keep a consistent state if we end
+	// up aborting the font change. 
+	uint16_t glyph_indices[PRELOADED_GLYPH_INDEX_COUNT];
+
+	uint16_t metrics_glyph_index;
+
+	if (name != nullptr)
+	{
+		IDWriteFontCollection* fonts;
+		HRESULT hr = attach->dwrite_factory->GetSystemFontCollection(&fonts);
+
+		if (hr != S_OK)
+			return false;
+
+		UINT font_index;
+		BOOL font_exists;
+		hr = fonts->FindFamilyName(name, &font_index, &font_exists);
+
+		if (hr != S_OK || !font_exists)
+		{
+			fonts->Release();
+
+			return false;
+		}
+
+		IDWriteFontFamily* font_family;
+		hr = fonts->GetFontFamily(font_index, &font_family);
+
+		if (hr != S_OK)
+		{
+			fonts->Release();
+
+			return false;
+		}
+
+		IDWriteFont* font;
+		hr = font_family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
+
+		if (hr != S_OK)
+		{
+			font_family->Release();
+			fonts->Release();
+
+			return false;
+		}
+
+		hr = font->CreateFontFace(&font_face);
+
+		if (hr != S_OK)
+		{
+			font_family->Release();
+			fonts->Release();
+
+			return false;
+		}
+
+		font->Release();
+		font_family->Release();
+		fonts->Release();
+
+		uint32_t ascii_codepoints[PRELOADED_GLYPH_INDEX_COUNT];
+
+		for (uint32_t i = 0; i != PRELOADED_GLYPH_INDEX_COUNT; ++i)
+			ascii_codepoints[i] = i;
+
+		hr = font_face->GetGlyphIndices(ascii_codepoints, PRELOADED_GLYPH_INDEX_COUNT, glyph_indices);
+
+		if (hr != S_OK)
+		{
+			font_face->Release();
+
+			return false;
+		}
+
+		metrics_glyph_index = glyph_indices['E'];
+	}
+	else if (attach->font_face != nullptr)
+	{
+		font_face = attach->font_face;
+
+		metrics_glyph_index = attach->glyph_indices['E'];
+	}
+	else
+	{
+		return true;
+	}
+
+	DWRITE_GLYPH_METRICS glyph_metrics;
+	HRESULT hr = font_face->GetDesignGlyphMetrics(&metrics_glyph_index, 1, &glyph_metrics);
+
+	if (hr != S_OK)
+	{
+		font_face->Release();
+
+		return false;
+	}
+
+	DWRITE_FONT_METRICS font_metrics;
+	font_face->GetMetrics(&font_metrics);
+
+	if (attach->font_face != nullptr && font_face != attach->font_face)
+		attach->font_face->Release();
+
+	attach->font_face = font_face;
+	attach->font_size = size;
+	attach->glyph_width = 2 + (glyph_metrics.advanceWidth * size + font_metrics.designUnitsPerEm - 1) / font_metrics.designUnitsPerEm;
+	attach->glyph_height = 2 + ((font_metrics.ascent + font_metrics.descent) * size + font_metrics.designUnitsPerEm - 1) / font_metrics.designUnitsPerEm;
+	attach->glyph_descent = static_cast<float>(font_metrics.descent * size) / static_cast<float>(font_metrics.designUnitsPerEm);
+
+	if (name != nullptr)
+	{
+		memcpy(attach->preloaded_glyph_indices, glyph_indices, sizeof(glyph_indices));
+
+		const uint32_t cell_count = attach->rows * attach->cols;
+
+		for (uint32_t i = 0; i != cell_count; ++i)
+			attach->glyph_indices[i] = glyph_index_from_codepoint(attach, attach->codepoints[i]);
+	}
+
+	return true;
+}
+
+static void update_buffer(ConsoleWindow* attach, uint32_t new_cols, uint32_t new_rows) noexcept
+{
+	if (new_cols > 1024)
+		new_cols = 1024;
+
+	if (new_rows > 1024)
+		new_rows = 1024;
+
+	if (new_cols == attach->cols && new_rows == attach->rows)
+		return;
+
+	const uint64_t capacity = new_cols * new_rows;
+
+	const uint64_t glyph_indices_size = capacity * sizeof(*attach->glyph_indices);
+	const uint64_t bg_colours_size = capacity * sizeof(*attach->bg_colours);
+	const uint64_t fg_colours_size = capacity * sizeof(*attach->fg_colours);
+	const uint64_t codepoints_size = capacity * sizeof(*attach->codepoints);
+
+	const uint64_t total_size = glyph_indices_size + bg_colours_size + fg_colours_size + codepoints_size;
+
+	char* const allocation = static_cast<char*>(malloc(total_size));
+
+	memset(allocation, 0, total_size);
+
+	uint16_t* const new_glyph_indices = reinterpret_cast<uint16_t*>(allocation);
+	ConsoleColour* const new_bg_colours = reinterpret_cast<ConsoleColour*>(allocation + glyph_indices_size);
+	ConsoleColour* const new_fg_colours = reinterpret_cast<ConsoleColour*>(allocation + glyph_indices_size + bg_colours_size);
+	char32_t* const new_codepoints = reinterpret_cast<char32_t*>(allocation + glyph_indices_size + bg_colours_size + fg_colours_size);
+
+	for (uint64_t i = 0; i != capacity; ++i)
+		new_glyph_indices[i] = attach->preloaded_glyph_indices[' '];
+
+	const uint32_t preserved_cols = new_cols < attach->cols ? new_cols : attach->cols;
+	const uint32_t preserved_rows = new_rows < attach->rows ? new_rows : attach->rows;
+
+	const uint32_t old_cols = attach->cols;
+
+	const uint16_t* const old_glyph_indices = attach->glyph_indices;
+	const ConsoleColour* const old_bg_colours = attach->bg_colours;
+	const ConsoleColour* const old_fg_colours = attach->fg_colours;
+	const char32_t* const old_codepoints = attach->codepoints;
+
+	for (uint32_t row = 0; row != preserved_rows; ++row)
+	{
+		for (uint32_t col = 0; col != preserved_cols; ++col)
+		{
+			const uint32_t new_index = col + row * new_cols;
+			const uint32_t old_index = col + row * old_cols;
+
+			new_glyph_indices[new_index] = old_glyph_indices[old_index];
+			new_fg_colours[new_index] = old_fg_colours[old_index];
+			new_bg_colours[new_index] = old_bg_colours[old_index];
+			new_codepoints[new_index] = old_codepoints[old_index];
+		}
+	}
+
+	free(attach->glyph_indices);
+
+	attach->cols = new_cols;
+	attach->rows = new_rows;
+	attach->glyph_indices = new_glyph_indices;
+	attach->fg_colours = new_fg_colours;
+	attach->bg_colours = new_bg_colours;
+	attach->codepoints = new_codepoints;
+}
+
+
+
 static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
-	static constexpr uint32_t FONT_POINT_SIZE = 20;
-
 	ConsoleWindow* attach = reinterpret_cast<ConsoleWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
 	switch (msg)
@@ -140,80 +365,22 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 		if (hr != S_OK)
 			error(L"DWriteCreateFactory failed (0x%X)", hr);
 
-		IDWriteFontCollection* fonts;
-		hr = dwrite_factory->GetSystemFontCollection(&fonts);
-
-		if (hr != S_OK)
-			error(L"IDWriteFactory->GetSystemFontCollection failed (0x%X)", hr);
-
-		const wchar_t* const font_name = L"consolas";
-
-		UINT font_index;
-		BOOL font_exists;
-		hr = fonts->FindFamilyName(font_name, &font_index, &font_exists);
-
-		if (hr != S_OK)
-			error(L"IDWriteFontCollection->FindFamilyName failed (0x%X)", hr);
-
-		if (!font_exists)
-			error(L"IDWriteFontCollection->FindFamilyName could not find %s", font_name);
-
-		IDWriteFontFamily* font_family;
-		hr = fonts->GetFontFamily(font_index, &font_family);
-
-		if (hr != S_OK)
-			error(L"IDWriteFontCollection->GetFontFamily failed (0x%X)", hr);
-
-		IDWriteFont* font;
-		hr = font_family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
-
-		if (hr != S_OK)
-			error(L"IDWriteFontFamily->GetFirstMatchingFont failed (0x%X)", hr);
-
-		IDWriteFontFace* font_face;
-		hr = font->CreateFontFace(&font_face);
-
-		if (hr != S_OK)
-			error(L"IDWriteFont->CreateFontFace failed (0x%X)", hr);
-
-		uint32_t ascii_codepoints[PRELOADED_GLYPH_INDEX_COUNT];
-
-		for (uint32_t i = 0; i != PRELOADED_GLYPH_INDEX_COUNT; ++i)
-			ascii_codepoints[i] = i;
-
-		hr = font_face->GetGlyphIndices(ascii_codepoints, PRELOADED_GLYPH_INDEX_COUNT, attach->ascii_glyph_indices);
-
-		if (hr != S_OK)
-			error(L"IDWriteFontFace->GetGlyphIndicesW failed (0x%X)", hr);
-
-		DWRITE_GLYPH_METRICS glyph_metrics;
-		hr = font_face->GetDesignGlyphMetrics(attach->ascii_glyph_indices + 'E', 1, &glyph_metrics);
-
-		DWRITE_FONT_METRICS font_metrics;
-		font_face->GetMetrics(&font_metrics);
-
-		if (hr != S_OK)
-			error(L"IDWriteFontFace->GetDesignGlyphMetrics failed (0x%X)", hr);
-
-		font->Release();
-		font_family->Release();
-		fonts->Release();
-
 		attach->parent = hwnd;
 		attach->d2d_factory = d2d_factory;
 		attach->dwrite_factory = dwrite_factory;
-		attach->font_face = font_face;
-		attach->render_target = nullptr;                       // Lazily initialized.
-		attach->bg_brush = nullptr;                            // Lazily initialized.
-		attach->fg_brush = nullptr;                            // Lazily initialized.
-		attach->glyph_width = 2 + (glyph_metrics.advanceWidth * FONT_POINT_SIZE + font_metrics.designUnitsPerEm - 1) / font_metrics.designUnitsPerEm;
-		attach->glyph_height = 2 + (glyph_metrics.advanceHeight * FONT_POINT_SIZE + font_metrics.designUnitsPerEm - 1) / font_metrics.designUnitsPerEm;
-		attach->glyph_descent = static_cast<float>(font_metrics.descent * FONT_POINT_SIZE) / static_cast<float>(font_metrics.designUnitsPerEm);
-		attach->cols = 0;
-		attach->rows = 0;
-		attach->glyph_indices = nullptr;
-		attach->bg_colours = nullptr;
-		attach->fg_colours = nullptr;
+		attach->font_face = nullptr;
+		attach->render_target = nullptr; // Lazily initialized in WM_PAINT.
+		attach->bg_brush = nullptr;      // Lazily initialized in WM_PAINT.
+		attach->fg_brush = nullptr;      // Lazily initialized in WM_PAINT.
+		attach->font_size = 0;           // Initialized in WM_CONSOLE_SET_FONT.
+		attach->glyph_width = 2;         // Initialized in WM_CONSOLE_SET_FONT.
+		attach->glyph_height = 2;        // Initialized in WM_CONSOLE_SET_FONT.
+		attach->glyph_descent = 0.0F;    // Initialized in WM_CONSOLE_SET_FONT.
+		attach->cols = 0;                // Initialized in WM_CONSOLE_SET_BUFFER_SIZE.
+		attach->rows = 0;                // Initialized in WM_CONSOLE_SET_BUFFER_SIZE.
+		attach->glyph_indices = nullptr; // Initialized in WM_CONSOLE_SET_BUFFER_SIZE.
+		attach->bg_colours = nullptr;    // Initialized in WM_CONSOLE_SET_BUFFER_SIZE.
+		attach->fg_colours = nullptr;    // Initialized in WM_CONSOLE_SET_BUFFER_SIZE.
 
 		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<ULONG_PTR>(attach));
 
@@ -224,7 +391,9 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 	{
 		attach->d2d_factory->Release();
 		attach->dwrite_factory->Release();
-		attach->font_face->Release();
+
+		if (attach->font_face != nullptr)
+			attach->font_face->Release();
 		
 		if (attach->render_target != nullptr)
 			attach->render_target->Release();
@@ -254,7 +423,7 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 		if (!GetClientRect(hwnd, &client_rect))
 			error(L"GetClientRect failed");
 
-		init_hwnd_render_target(attach, hwnd, client_rect);
+		update_hwnd_render_target(attach, hwnd, client_rect);
 		
 		InvalidateRect(hwnd, nullptr, 0);
 
@@ -279,7 +448,7 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 		const ConsoleColour* const bg_colours = attach->bg_colours;
 		const ConsoleColour* const fg_colours = attach->fg_colours;
 
-		const uint16_t empty_glyph_index = attach->ascii_glyph_indices[' '];
+		const uint16_t empty_glyph_index = attach->preloaded_glyph_indices[' '];
 
 		const float glyph_advance = static_cast<float>(glyph_width);
 
@@ -287,7 +456,7 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
 		DWRITE_GLYPH_RUN glyph_run{};
 		glyph_run.fontFace = attach->font_face;
-		glyph_run.fontEmSize = static_cast<float>(FONT_POINT_SIZE);
+		glyph_run.fontEmSize = static_cast<float>(attach->font_size);
 		glyph_run.glyphCount = 1;
 		glyph_run.glyphAdvances = &glyph_advance;
 		glyph_run.glyphOffsets = &glyph_offset;
@@ -303,7 +472,7 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 			// discarded, while the brush needs to be recreated alongside the
 			// render target anyways.
 			if (attach->render_target == nullptr)
-				init_hwnd_render_target(attach, hwnd, client_rect);
+				update_hwnd_render_target(attach, hwnd, client_rect);
 
 			ID2D1RenderTarget* const render_target = attach->render_target;
 
@@ -395,22 +564,14 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
 		if (info->update_codepoint)
 		{
-			uint32_t codepoint = info->codepoint;
+			char32_t codepoint = info->codepoint;
 
 			if (codepoint == '\t')
 				codepoint = ' ';
 
-			if (codepoint < PRELOADED_GLYPH_INDEX_COUNT)
-			{
-				attach->glyph_indices[index] = attach->ascii_glyph_indices[codepoint];
-			}
-			else
-			{
-				const HRESULT hr = attach->font_face->GetGlyphIndices(&codepoint, 1, attach->glyph_indices + index);
+			attach->codepoints[index] = codepoint;
 
-				if (hr != S_OK)
-					attach->glyph_indices[index] = 0;
-			}
+			attach->glyph_indices[index] = glyph_index_from_codepoint(attach, info->codepoint);
 		}
 
 		if (info->update_bg_colour)
@@ -456,62 +617,7 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 		if (new_rows > 1024)
 			new_rows = 1024;
 
-		if (new_cols == attach->cols && new_rows == attach->rows)
-		{
-			info->cols = new_cols;
-			info->rows = new_rows;
-			info->width = new_cols * attach->glyph_width;
-			info->height = new_rows * attach->glyph_height;
-
-			return 0;
-		}
-
-		const uint64_t capacity = new_cols * new_rows;
-
-		const uint64_t glyph_indices_size = capacity * sizeof(attach->glyph_indices);
-		const uint64_t fg_colours_size = capacity * sizeof(attach->fg_colours);
-		const uint64_t bg_colours_size = capacity * sizeof(attach->bg_colours);
-
-		char* const allocation = static_cast<char*>(malloc(glyph_indices_size + fg_colours_size + bg_colours_size));
-
-		memset(allocation, 0, glyph_indices_size + fg_colours_size + bg_colours_size);
-
-		uint16_t* const new_glyph_indices = reinterpret_cast<uint16_t*>(allocation);
-		ConsoleColour* const new_fg_colours = reinterpret_cast<ConsoleColour*>(allocation + glyph_indices_size);
-		ConsoleColour* const new_bg_colours = reinterpret_cast<ConsoleColour*>(allocation + glyph_indices_size + fg_colours_size);
-
-		for (uint64_t i = 0; i != capacity; ++i)
-			new_glyph_indices[i] = attach->ascii_glyph_indices[' '];
-
-		const uint32_t preserved_cols = new_cols < attach->cols ? new_cols : attach->cols;
-		const uint32_t preserved_rows = new_rows < attach->rows ? new_rows : attach->rows;
-
-		const uint32_t old_cols = attach->cols;
-
-		const uint16_t* const old_glyph_indices = attach->glyph_indices;
-		const ConsoleColour* const old_fg_colours = attach->fg_colours;
-		const ConsoleColour* const old_bg_colours = attach->bg_colours;
-
-		for (uint32_t row = 0; row != preserved_rows; ++row)
-		{
-			for (uint32_t col = 0; col != preserved_cols; ++col)
-			{
-				const uint32_t new_index = col + row * new_cols;
-				const uint32_t old_index = col + row * old_cols;
-
-				new_glyph_indices[new_index] = old_glyph_indices[old_index];
-				new_fg_colours[new_index] = old_fg_colours[old_index];
-				new_bg_colours[new_index] = old_bg_colours[old_index];
-			}
-		}
-
-		free(attach->glyph_indices);
-
-		attach->cols = new_cols;
-		attach->rows = new_rows;
-		attach->glyph_indices = new_glyph_indices;
-		attach->fg_colours = new_fg_colours;
-		attach->bg_colours = new_bg_colours;
+		update_buffer(attach, new_cols, new_rows);
 
 		info->cols = new_cols;
 		info->rows = new_rows;
@@ -531,10 +637,28 @@ static LRESULT console_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
 		return 0;
 	}
+
+	case WM_CONSOLE_SET_FONT:
+	{
+		ConsoleSetFontInfo* const info = reinterpret_cast<ConsoleSetFontInfo*>(lparam);
+
+		if (update_font(attach, info->name, info->size))
+		{
+			InvalidateRect(hwnd, nullptr, false);
+
+			return 0;
+		}
+		else
+		{
+			return 1;
+		}
+	}
 	}
 
 	return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
+
+
 
 void console_init() noexcept
 {

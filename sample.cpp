@@ -8,6 +8,12 @@
 
 #include "console.hpp"
 
+static constexpr wchar_t* FONT_NAMES[] = {
+	L"consolas",
+	L"courier new",
+	L"lucida console",
+	L"cascadia code",
+};
 
 struct MainWindowAttach
 {
@@ -17,6 +23,8 @@ struct MainWindowAttach
 
 	uint32_t cursor_col;
 	uint32_t cursor_row;
+
+	uint32_t font_index;
 };
 
 
@@ -65,6 +73,12 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		if (console_hwnd == nullptr)
 			error(L"CreateWindowExW (console window) failed (0x%X)", GetLastError());
 
+		ConsoleSetFontInfo font_info{};
+		font_info.name = FONT_NAMES[0];
+		font_info.size = 30;
+
+		SendMessageW(console_hwnd, WM_CONSOLE_SET_FONT, 0, reinterpret_cast<LPARAM>(&font_info));
+
 		const HBRUSH background_brush = CreateSolidBrush(RGB(70, 70, 70));
 
 		if (background_brush == nullptr)
@@ -75,6 +89,7 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		attach->background_brush = background_brush;
 		attach->cursor_col = 0;
 		attach->cursor_row = 0;
+		attach->font_index = 0;
 
 		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<ULONG_PTR>(attach));
 
@@ -162,6 +177,37 @@ static LRESULT main_window_fn(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		else if (wparam == VK_DOWN)
 		{
 			attach->cursor_row += 1;
+		}
+		else if (wparam == VK_F2)
+		{
+			const uint32_t new_font_index = (attach->font_index + 1) % (sizeof(FONT_NAMES) / sizeof(FONT_NAMES[0]));
+
+			attach->font_index = new_font_index;
+
+			ConsoleSetFontInfo font_info{};
+			font_info.name = FONT_NAMES[new_font_index];
+			font_info.size = 30;
+
+			SendMessageW(attach->console_hwnd, WM_CONSOLE_SET_FONT, 0, reinterpret_cast<LPARAM>(&font_info));
+
+			RECT client_rect;
+			if (!GetClientRect(hwnd, &client_rect))
+				error(L"GetClientRect failed");
+
+			const int32_t client_width = client_rect.right - client_rect.left;
+			const int32_t client_height = client_rect.bottom - client_rect.top;
+
+			const int32_t console_width = client_width - 200 < 0 ? 0 : client_width - 200;
+			const int32_t console_height = client_height - 200 < 0 ? 0 : client_height - 200;
+
+			ConsoleSetBufferSizeInfo info{};
+			info.width = console_width;
+			info.height = console_height;
+
+			if (console_width != 0 && console_height != 0)
+				SendMessageW(attach->console_hwnd, WM_CONSOLE_SET_BUFFER_SIZE, CONSOLE_BUFFER_SIZE_BY_DIPS, reinterpret_cast<LPARAM>(&info));
+
+			return 0;
 		}
 		else
 		{
